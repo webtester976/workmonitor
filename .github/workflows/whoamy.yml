@@ -1,0 +1,16 @@
+name: Check Cloudflare account
+ 
+on:
+  workflow_dispatch:
+ 
+jobs:
+  whoami:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Who am I
+        run: |
+          npx wrangler whoami
+          npx wrangler d1 list
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
