@@ -49,37 +49,12 @@ const getBackendUrl = (): string => {
 const INDIA_TIME_ZONE = 'Asia/Kolkata';
 const TRACKING_START_MINUTES = 8 * 60 + 30;
 const TRACKING_END_MINUTES = 20 * 60 + 30;
-const HOURLY_UPLOAD_MS = 60 * 60 * 1000;
-// Small batches keep every request inside Cloudflare Worker memory and
-// subrequest limits (a 50-file / 80 MB batch crashed the Worker and left the
-// whole queue stuck forever).
-const UPLOAD_BATCH_SIZE = 10;
-const MAX_BATCH_BYTES = 8 * 1024 * 1024;
-const QUEUE_DB_NAME = 'workmonitor_screenshot_queue_v4';
+const HOURLY_UPLOAD_MS = 0;
+const UPLOAD_BATCH_SIZE = 50;
+const MAX_BATCH_BYTES = 80 * 1024 * 1024;
+const QUEUE_DB_NAME = 'workmonitor_screenshot_queue_v2';
 const QUEUE_STORE_NAME = 'queue';
-const LOCAL_SCREENSHOT_STORE_NAME = 'screenshots';
-
-interface PersistedScreenshot {
-  id: string;
-  blob: Blob;
-  fileName: string;
-  employeeId: string;
-  employeeName: string;
-  dateKey: string;
-  capturedAt: number;
-}
-
-export interface LocalScreenshotPreview {
-  localId: string;
-  fileName: string;
-  employeeId: string;
-  employeeName: string;
-  dateKey: string;
-  capturedAt: number;
-  blob: Blob;
-}
 const LAST_UPLOAD_KEY = 'workmonitor:lastScreenshotCloudUploadAt';
-const KV_QUOTA_RETRY_AFTER_KEY = 'workmonitor:kvQuotaRetryAfter';
 const FLUSH_LOCK_KEY = 'workmonitor:screenshotQueueFlushLock';
 
 const getIndiaMinutes = (date = new Date()): number => {
@@ -100,21 +75,13 @@ const isCloudUploadWindowOpen = (date = new Date()): boolean => {
   return minutes >= TRACKING_START_MINUTES && minutes <= TRACKING_END_MINUTES;
 };
 
-// One shared connection. Opening a new IDBDatabase handle on every call (and
-// never closing it) leaks connections during a long working day.
-let queueDbPromise: Promise<IDBDatabase | null> | null = null;
-
 const getQueueDb = (): Promise<IDBDatabase | null> => {
   if (typeof window === 'undefined' || !window.indexedDB) {
     return Promise.resolve(null);
   }
 
-  if (queueDbPromise) {
-    return queueDbPromise;
-  }
-
-  queueDbPromise = new Promise((resolve) => {
-    const request = indexedDB.open(QUEUE_DB_NAME, 2);
+  return new Promise((resolve) => {
+    const request = indexedDB.open(QUEUE_DB_NAME, 1);
 
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -122,32 +89,11 @@ const getQueueDb = (): Promise<IDBDatabase | null> => {
         const store = db.createObjectStore(QUEUE_STORE_NAME, { keyPath: 'id' });
         store.createIndex('queuedAt', 'queuedAt', { unique: false });
       }
-      if (!db.objectStoreNames.contains(LOCAL_SCREENSHOT_STORE_NAME)) {
-        const store = db.createObjectStore(LOCAL_SCREENSHOT_STORE_NAME, { keyPath: 'id' });
-        store.createIndex('employeeDate', ['employeeId', 'dateKey'], { unique: false });
-        store.createIndex('fileName', 'fileName', { unique: false });
-      }
     };
 
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => {
-        db.close();
-        queueDbPromise = null;
-      };
-      db.onclose = () => {
-        queueDbPromise = null;
-      };
-      resolve(db);
-    };
-
-    request.onerror = () => {
-      queueDbPromise = null;
-      resolve(null);
-    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
   });
-
-  return queueDbPromise;
 };
 
 const getQueuedScreenshots = async (): Promise<QueuedScreenshot[]> => {
@@ -189,57 +135,6 @@ const putQueuedScreenshot = async (item: QueuedScreenshot): Promise<void> => {
   });
 };
 
-const putLocalPersistedScreenshot = async (item: PersistedScreenshot): Promise<void> => {
-  const db = await getQueueDb();
-  if (!db) throw new Error('Browser local storage is unavailable.');
-
-  await new Promise<void>((resolve, reject) => {
-    try {
-      const tx = db.transaction(LOCAL_SCREENSHOT_STORE_NAME, 'readwrite');
-      tx.objectStore(LOCAL_SCREENSHOT_STORE_NAME).put(item);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Unable to save permanent local screenshot.'));
-      tx.onabort = () => reject(tx.error || new Error('Unable to save permanent local screenshot.'));
-    } catch (error) {
-      reject(error);
-    }
-  });
-};
-
-export async function getLocalScreenshotPreviews(
-  employeeId: string,
-  dateKey: string
-): Promise<LocalScreenshotPreview[]> {
-  const db = await getQueueDb();
-  if (!db) return [];
-
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(LOCAL_SCREENSHOT_STORE_NAME, 'readonly');
-      const store = tx.objectStore(LOCAL_SCREENSHOT_STORE_NAME);
-      const request = store.index('employeeDate').getAll([employeeId, dateKey]);
-      request.onsuccess = () => {
-        const items = Array.isArray(request.result)
-          ? (request.result as PersistedScreenshot[])
-          : [];
-        items.sort((a, b) => b.capturedAt - a.capturedAt);
-        resolve(items.map((item) => ({
-          localId: item.id,
-          fileName: item.fileName,
-          employeeId: item.employeeId,
-          employeeName: item.employeeName,
-          dateKey: item.dateKey,
-          capturedAt: item.capturedAt,
-          blob: item.blob,
-        })));
-      };
-      request.onerror = () => resolve([]);
-    } catch {
-      resolve([]);
-    }
-  });
-};
-
 const deleteQueuedScreenshots = async (ids: string[]): Promise<void> => {
   if (!ids.length) return;
   const db = await getQueueDb();
@@ -259,99 +154,27 @@ const deleteQueuedScreenshots = async (ids: string[]): Promise<void> => {
   });
 };
 
-/* ==========================================================================
-   QUEUED (NOT YET UPLOADED) SCREENSHOTS - used to restore the employee's
-   screenshot list after a page refresh.
-========================================================================== */
-
-export interface QueuedScreenshotPreview {
-  queueId: string;
-  fileName: string;
-  dateKey: string;
-  queuedAt: number;
-  blob: Blob;
-}
-
-export async function getQueuedScreenshotPreviews(
-  employeeId: string,
-  dateKey: string
-): Promise<QueuedScreenshotPreview[]> {
-  const items = await getQueuedScreenshots();
-  return items
-    .filter((item) => item.employeeId === employeeId && item.dateKey === dateKey)
-    .map((item) => ({
-      queueId: item.id,
-      fileName: item.fileName,
-      dateKey: item.dateKey,
-      queuedAt: item.queuedAt,
-      blob: item.blob,
-    }));
-}
-
-// Permanent browser copies are only a convenience for the employee's own
-// history. Remove old ones so the browser storage quota never fills up and
-// blocks new screenshots.
-const LOCAL_COPY_KEEP_MS = 3 * 24 * 60 * 60 * 1000;
-
-export async function pruneOldLocalScreenshots(keepMs = LOCAL_COPY_KEEP_MS): Promise<number> {
-  const db = await getQueueDb();
-  if (!db) return 0;
-
-  return new Promise((resolve) => {
-    try {
-      const cutoff = Date.now() - keepMs;
-      let removed = 0;
-      const tx = db.transaction(LOCAL_SCREENSHOT_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(LOCAL_SCREENSHOT_STORE_NAME);
-      const cursorRequest = store.openCursor();
-
-      cursorRequest.onsuccess = () => {
-        const cursor = cursorRequest.result;
-        if (!cursor) return;
-        const value = cursor.value as PersistedScreenshot;
-        if (Number(value?.capturedAt || 0) < cutoff) {
-          cursor.delete();
-          removed += 1;
-        }
-        cursor.continue();
-      };
-
-      tx.oncomplete = () => resolve(removed);
-      tx.onerror = () => resolve(removed);
-      tx.onabort = () => resolve(removed);
-    } catch {
-      resolve(0);
-    }
-  });
-}
+const getLastUploadAt = (): number => {
+  if (typeof window === 'undefined') return 0;
+  return Number(window.localStorage.getItem(LAST_UPLOAD_KEY) || 0) || 0;
+};
 
 const setLastUploadAt = (timestamp: number): void => {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(LAST_UPLOAD_KEY, String(timestamp));
 };
 
-// Uploads follow the CLOCK, not a rolling hour:
-//   screenshots captured 09:00-09:59 are uploaded right after 10:00,
-//   10:00-10:59 right after 11:00, and so on (all employees at the same time).
-// An employee who starts at 09:30 uploads at 10:00 as well.
-// Whatever is queued at that moment goes in the same run, in batches of
-// UPLOAD_BATCH_SIZE (one Cloudflare write per batch, not per screenshot).
-// Before the 08:30-20:30 IST window closes, the last partial hour is also sent.
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-const END_OF_DAY_FLUSH_MINUTES_BEFORE_CLOSE = 5;
-
-const getIstHourSlot = (timestampMs: number): number =>
-  Math.floor((timestampMs + IST_OFFSET_MS) / HOURLY_UPLOAD_MS);
-
 const canStartHourlyFlush = (items: QueuedScreenshot[], now: number): boolean => {
   if (!items.length) return false;
 
-  // The oldest queued screenshot belongs to an hour that has already ended.
-  if (getIstHourSlot(items[0].queuedAt) < getIstHourSlot(now)) return true;
+  const lastUploadAt = getLastUploadAt();
+  if (lastUploadAt > 0) {
+    return now - lastUploadAt >= HOURLY_UPLOAD_MS;
+  }
 
-  // Last minutes of the cloud window: send the final partial hour too.
-  const minutes = getIndiaMinutes(new Date(now));
-  return minutes >= TRACKING_END_MINUTES - END_OF_DAY_FLUSH_MINUTES_BEFORE_CLOSE;
+  // First cloud batch is also delayed until the oldest queued screenshot
+  // has been waiting for one hour.
+  return now - items[0].queuedAt >= HOURLY_UPLOAD_MS;
 };
 
 const acquireFlushLock = (): boolean => {
@@ -374,6 +197,13 @@ const releaseFlushLock = (): void => {
 };
 
 /* ========================================================================== 
+   NGROK / COMPATIBILITY HEADERS
+========================================================================== */
+
+const getNgrokHeaders = (): Record<string, string> => ({
+});
+
+/* ========================================================================== 
    SAVE SCREENSHOT LOCALLY
 
    IMPORTANT: This function intentionally DOES NOT call Cloudflare.
@@ -390,7 +220,7 @@ export async function uploadScreenshotLocally(
 ): Promise<LocalStorageResult> {
   const id = `queue-${Date.now()}-${crypto.randomUUID()}`;
 
-  const queueItem: QueuedScreenshot = {
+  await putQueuedScreenshot({
     id,
     blob: imageBlob,
     fileName,
@@ -399,34 +229,7 @@ export async function uploadScreenshotLocally(
     dateKey,
     queuedAt: Date.now(),
     attempts: 0,
-  };
-
-  try {
-    await putQueuedScreenshot(queueItem);
-  } catch (error) {
-    // Most likely the browser storage quota is full: free space and retry once.
-    console.warn('Queue save failed, pruning old local copies and retrying:', error);
-    await pruneOldLocalScreenshots(24 * 60 * 60 * 1000);
-    await putQueuedScreenshot(queueItem);
-  }
-
-  // Optional permanent browser copy (used for the employee's own history).
-  // It must NEVER make the capture fail - the queued copy above is what gets
-  // uploaded to the cloud.
-  try {
-    await putLocalPersistedScreenshot({
-      id: `local-${id}`,
-      blob: imageBlob,
-      fileName,
-      employeeId,
-      employeeName,
-      dateKey,
-      capturedAt: Date.now(),
-    });
-  } catch (error) {
-    console.warn('Permanent local copy skipped:', error);
-    void pruneOldLocalScreenshots();
-  }
+  });
 
   return {
     fileId: `local-queue:${id}`,
@@ -443,31 +246,30 @@ export async function uploadScreenshotLocally(
    HOURLY BATCH CLOUD UPLOAD
 ========================================================================== */
 
-export async function flushScreenshotUploadQueue(): Promise<number> {
+// export async function flushScreenshotUploadQueue(): Promise<number> {
+export async function flushScreenshotUploadQueue(
+  employeeId?: string
+): Promise<number> {
   if (typeof window === 'undefined') return 0;
   if (!isCloudUploadWindowOpen()) return 0;
 
-  // Stop repeated Worker/D1 requests after Cloudflare reports the daily KV quota is exhausted.
-  // Queue items remain in IndexedDB and retry after the next midnight UTC reset (05:30 IST).
-  const quotaRetryAfter = Number(window.localStorage.getItem(KV_QUOTA_RETRY_AFTER_KEY) || 0);
-  if (quotaRetryAfter > Date.now()) return 0;
-  if (quotaRetryAfter) window.localStorage.removeItem(KV_QUOTA_RETRY_AFTER_KEY);
+  // const items = await getQueuedScreenshots();
+  const allItems = await getQueuedScreenshots();
 
-  const items = await getQueuedScreenshots();
+const items = employeeId
+  ? allItems.filter((item) => item.employeeId === employeeId)
+  : allItems;
   const now = Date.now();
 
   if (!canStartHourlyFlush(items, now)) return 0;
   if (!acquireFlushLock()) return 0;
 
   let uploadedCount = 0;
-  let uploadedAnyInThisRun = false;
-  let drainedAll = true;
-  let offset = 0;
 
   try {
     const backendUrl = getBackendUrl();
 
-    for (; offset < items.length; ) {
+    for (let offset = 0; offset < items.length; ) {
       if (!isCloudUploadWindowOpen()) break;
 
       const batch: QueuedScreenshot[] = [];
@@ -495,16 +297,13 @@ export async function flushScreenshotUploadQueue(): Promise<number> {
         formData.append('files', item.blob, item.fileName);
       });
 
-      let response: Response;
-      try {
-        response = await fetch(`${backendUrl}/api/upload-screenshot-batch`, {
-          method: 'POST',
-          body: formData,
-        });
-      } catch (error) {
-        console.warn('Screenshot batch upload network error:', error);
-        break;
-      }
+      const response = await fetch(`${backendUrl}/api/upload-screenshot-batch`, {
+        method: 'POST',
+        headers: {
+          ...getNgrokHeaders(),
+        },
+        body: formData,
+      });
 
       let data: any = null;
       try {
@@ -513,49 +312,52 @@ export async function flushScreenshotUploadQueue(): Promise<number> {
         data = null;
       }
 
-      const uploadedIds = Array.isArray(data?.uploadedIds)
+      // if (!response.ok || !data?.success) {
+      //   console.warn('Screenshot batch upload deferred:', response.status, data);
+      //   break;
+      // }
+      if (
+  !response.ok ||
+  !data ||
+  !Array.isArray(data.uploadedIds)
+) {
+  console.warn('Screenshot batch upload deferred:', response.status, data);
+  break;
+}
+
+      const uploadedIds = Array.isArray(data.uploadedIds)
         ? data.uploadedIds.filter((id: unknown): id is string => typeof id === 'string')
         : [];
 
-      const failedText = Array.isArray(data?.failed)
-        ? data.failed.map((item: any) => String(item?.error || '')).join(' ')
-        : '';
-      const quotaExceeded = Boolean(data?.quotaExceeded) || /KV put\(\) limit exceeded|daily write limit is exhausted/i.test(failedText);
-      if (quotaExceeded) {
-        const now = new Date();
-        const nextUtcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0);
-        window.localStorage.setItem(KV_QUOTA_RETRY_AFTER_KEY, String(nextUtcMidnight));
-        console.warn('Cloudflare KV daily write quota exhausted. Queue retained; retry after 00:00 UTC / 05:30 IST.');
-      }
-
-      // Always remove whatever the Worker confirmed, even on a partial failure.
       if (uploadedIds.length) {
         await deleteQueuedScreenshots(uploadedIds);
         uploadedCount += uploadedIds.length;
-        uploadedAnyInThisRun = true;
       }
 
-      // HTTP/server failure with nothing stored: stop and retry later.
-      if (!response.ok && !uploadedIds.length) {
-        console.warn('Screenshot batch upload deferred:', response.status, data);
-        break;
-      }
+      // If the worker reports partial failure, keep failed screenshots locally.
+      // if (data.failedCount > 0) {
+      //   break;
+      // }
 
-      // Partial failure: keep the failed ones in the queue but continue with
-      // the next batches so one bad item can never block everything behind it.
-      if (data?.failedCount > 0) {
-        console.warn('Some screenshots failed and stay queued:', data.failed);
-      }
+      // offset += batch.length;
+      if (data.failedCount > 0) {
+  console.warn(
+    'Some screenshots remain queued:',
+    data.failedCount
+  );
+}
 
-      offset += batch.length;
-      if (data?.failedCount > 0) {
-        drainedAll = false;
-      }
+if (
+  uploadedIds.length === 0 &&
+  Number(data.failedCount || 0) === 0
+) {
+  break;
+}
+
+offset += batch.length;
     }
 
-    // Only start the one-hour wait when the whole queue was uploaded.
-    // If something is left (failure / partial), the next minute-tick retries.
-    if (uploadedAnyInThisRun && drainedAll && offset >= items.length) {
+    if (uploadedCount > 0) {
       setLastUploadAt(Date.now());
     }
 
@@ -565,7 +367,10 @@ export async function flushScreenshotUploadQueue(): Promise<number> {
   }
 }
 
-export function startScreenshotUploadScheduler(): () => void {
+// export function startScreenshotUploadScheduler(): () => void {
+export function startScreenshotUploadScheduler(
+  employeeId?: string
+): () => void {
   if (typeof window === 'undefined') return () => {};
 
   let running = false;
@@ -574,7 +379,8 @@ export function startScreenshotUploadScheduler(): () => void {
     if (running) return;
     running = true;
     try {
-      await flushScreenshotUploadQueue();
+      // await flushScreenshotUploadQueue();
+      await flushScreenshotUploadQueue(employeeId);
     } finally {
       running = false;
     }
@@ -582,7 +388,6 @@ export function startScreenshotUploadScheduler(): () => void {
 
   // Check once when the dashboard starts, then every minute so the queue
   // uploads as soon as its hourly slot and the 08:30–20:30 IST window allow it.
-  void pruneOldLocalScreenshots();
   void tick();
   const timer = window.setInterval(() => void tick(), 60 * 1000);
 
@@ -597,25 +402,48 @@ export async function getLocalScreenshots(
   employeeId: string,
   dateKey: string
 ): Promise<LocalScreenshotItem[]> {
-  const backendUrl = getBackendUrl();
+  // Restore screenshots that have not reached Cloudflare yet. The Blob stays
+  // in IndexedDB; an object URL lets the current page display it after refresh.
+  const queued = await getQueuedScreenshots();
+  const localItems: LocalScreenshotItem[] = queued
+    .filter((item) => item.employeeId === employeeId && item.dateKey === dateKey && item.blob instanceof Blob)
+    .map((item) => ({
+      fileName: item.fileName,
+      employeeId: item.employeeId,
+      employeeName: item.employeeName,
+      folderKey: `${item.employeeId}/${item.dateKey}`,
+      dateKey: item.dateKey,
+      localUrl: URL.createObjectURL(item.blob),
+    }));
 
-  const response = await fetch(
-    `${backendUrl}/api/screenshots/${encodeURIComponent(employeeId)}/${encodeURIComponent(dateKey)}`,
-    {
-      method: 'GET',
-      cache: 'no-store',
-    }
-  );
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(
-      `Unable to load screenshots: ${response.status} - ${errorText}`
+  // Cloud history is useful after a successful upload has removed the local
+  // queue record. If the Worker is temporarily unavailable, still show local
+  // pending screenshots instead of replacing the whole history with an error.
+  try {
+    const backendUrl = getBackendUrl();
+    const response = await fetch(
+      `${backendUrl}/api/screenshots/${encodeURIComponent(employeeId)}/${encodeURIComponent(dateKey)}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { ...getNgrokHeaders() },
+      }
     );
-  }
 
-  const data = await response.json();
-  return Array.isArray(data?.items) ? data.items : [];
+    if (!response.ok) {
+      console.warn(`Unable to load cloud screenshots (${response.status}); showing local queue items.`);
+      return localItems;
+    }
+
+    const data = await response.json();
+    const cloudItems: LocalScreenshotItem[] = Array.isArray(data?.items) ? data.items : [];
+    const cloudNames = new Set(cloudItems.map((item) => `${item.dateKey || dateKey}/${item.fileName}`));
+    const uniqueLocal = localItems.filter((item) => !cloudNames.has(`${item.dateKey}/${item.fileName}`));
+    return [...cloudItems, ...uniqueLocal];
+  } catch (error) {
+    console.warn('Cloud screenshot history unavailable; showing local queue items.', error);
+    return localItems;
+  }
 }
 
 /* ========================================================================== 
@@ -629,6 +457,7 @@ export async function deleteLocalScreenshot(filePath: string): Promise<void> {
     method: 'DELETE',
     headers: {
       'Content-Type': 'application/json',
+      ...getNgrokHeaders(),
     },
     body: JSON.stringify({ filePath }),
   });
@@ -641,4 +470,4 @@ export async function deleteLocalScreenshot(filePath: string): Promise<void> {
 
 export function getLocalBackendUrl(): string {
   return getBackendUrl();
-}
+} 

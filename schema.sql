@@ -60,9 +60,29 @@ VALUES (
   datetime('now')
 );
 
--- ======================================================
--- Indexes that keep D1 "rows read" low (safe to run many times)
--- ======================================================
+
+
+CREATE TABLE IF NOT EXISTS admins (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  iterations INTEGER NOT NULL DEFAULT 100000,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_used_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS screenshot_index (
   id TEXT PRIMARY KEY,
   employee_id TEXT NOT NULL,
@@ -71,18 +91,9 @@ CREATE TABLE IF NOT EXISTS screenshot_index (
   date_key TEXT NOT NULL,
   file_name TEXT NOT NULL,
   storage_key TEXT NOT NULL UNIQUE,
-  content_type TEXT NOT NULL DEFAULT 'image/webp',
+  content_type TEXT NOT NULL,
   uploaded_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_screenshot_index_employee_date ON screenshot_index (employee_id, date_key);
-CREATE INDEX IF NOT EXISTS idx_screenshot_index_uploaded ON screenshot_index (uploaded_at, id);
 
-CREATE TABLE IF NOT EXISTS tracker_events (
-  id TEXT PRIMARY KEY,
-  employee_id TEXT NOT NULL,
-  employee_name TEXT,
-  event_type TEXT NOT NULL,
-  event_at TEXT NOT NULL,
-  date_key TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tracker_events_employee_date ON tracker_events (employee_id, date_key);
+CREATE INDEX IF NOT EXISTS idx_screenshot_employee_date
+ON screenshot_index (employee_id, date_key);
