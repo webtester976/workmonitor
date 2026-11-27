@@ -29,6 +29,7 @@ const extraAllowedOrigins = String(
 
 const allowedOrigins = [
   'https://workmonitor-desktop.pages.dev',
+  'https://webtester976.github.io',
   'http://localhost:3000',
   'http://localhost:3001',
   'https://localhost:3000',

@@ -258,7 +258,7 @@ export default defineConfig(({ command }) => {
   return {
     // GitHub Pages project URL:
     // https://webtester976.github.io/workmonitor/
-    base: '/workmonitor/',
+    base: '/',
 
     plugins: [
       react(),

@@ -1,3 +1,8 @@
+-- ======================================================
+-- WorkMonitor: FULL schema for a brand-new D1 database
+-- Safe to run more than once (IF NOT EXISTS everywhere).
+-- ======================================================
+
 CREATE TABLE IF NOT EXISTS employees (
   id TEXT PRIMARY KEY,
   first_name TEXT,
@@ -31,6 +36,18 @@ CREATE TABLE IF NOT EXISTS tracker_time (
   PRIMARY KEY (employee_id, date_key)
 );
 
+CREATE TABLE IF NOT EXISTS tracker_events (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL,
+  employee_name TEXT,
+  event_type TEXT NOT NULL,
+  event_at TEXT NOT NULL,
+  date_key TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracker_events_employee_date
+ON tracker_events (employee_id, date_key);
+
 CREATE TABLE IF NOT EXISTS capture_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   capture_mode TEXT NOT NULL DEFAULT 'random_count_window',
@@ -42,25 +59,10 @@ CREATE TABLE IF NOT EXISTS capture_settings (
 );
 
 INSERT OR IGNORE INTO capture_settings (
-  id,
-  capture_mode,
-  capture_window_seconds,
-  screenshots_per_window,
-  preset_id,
-  lock_interval_for_employees,
-  updated_at
+  id, capture_mode, capture_window_seconds, screenshots_per_window,
+  preset_id, lock_interval_for_employees, updated_at
 )
-VALUES (
-  1,
-  'random_count_window',
-  600,
-  5,
-  '10m-5',
-  1,
-  datetime('now')
-);
-
-
+VALUES (1, 'random_count_window', 600, 5, '10m-5', 1, datetime('now'));
 
 CREATE TABLE IF NOT EXISTS admins (
   id TEXT PRIMARY KEY,
@@ -91,9 +93,61 @@ CREATE TABLE IF NOT EXISTS screenshot_index (
   date_key TEXT NOT NULL,
   file_name TEXT NOT NULL,
   storage_key TEXT NOT NULL UNIQUE,
-  content_type TEXT NOT NULL,
+  content_type TEXT NOT NULL DEFAULT 'image/webp',
   uploaded_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_screenshot_employee_date
+CREATE INDEX IF NOT EXISTS idx_screenshot_index_employee_date
 ON screenshot_index (employee_id, date_key);
+
+CREATE INDEX IF NOT EXISTS idx_screenshot_index_uploaded
+ON screenshot_index (uploaded_at, id);
+
+CREATE TABLE IF NOT EXISTS upload_errors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  employee_id TEXT,
+  message TEXT,
+  failed_count INTEGER,
+  uploaded_count INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS activity_snapshots (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL,
+  employee_name TEXT,
+  date_key TEXT NOT NULL,
+  screenshot_key TEXT NOT NULL,
+  captured_at TEXT NOT NULL,
+  mouse_moves INTEGER NOT NULL DEFAULT 0,
+  mouse_clicks INTEGER NOT NULL DEFAULT 0,
+  key_presses INTEGER NOT NULL DEFAULT 0,
+  active_seconds INTEGER NOT NULL DEFAULT 0,
+  tracked_seconds INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(employee_id, date_key, screenshot_key)
+);
+
+CREATE TABLE IF NOT EXISTS forgotten_time_requests (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL,
+  employee_name TEXT,
+  employee_email TEXT,
+  date_key TEXT NOT NULL,
+  from_time TEXT NOT NULL,
+  to_time TEXT NOT NULL,
+  requested_seconds INTEGER NOT NULL DEFAULT 0,
+  approved_seconds INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  reviewed_at TEXT,
+  reviewed_by TEXT,
+  review_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_ftr_employee_date
+ON forgotten_time_requests (employee_id, date_key);
+
+CREATE INDEX IF NOT EXISTS idx_ftr_status
+ON forgotten_time_requests (status);

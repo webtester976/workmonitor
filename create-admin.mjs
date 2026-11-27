@@ -163,7 +163,7 @@ DO UPDATE SET
 
   console.log('');
   console.log(
-    'npx wrangler d1 execute codesdot-workmonitor-db --remote --file=./create-admin.sql'
+    'npx wrangler d1 execute workmonitor-db --remote --file=./create-admin.sql'
   );
 
   console.log('');

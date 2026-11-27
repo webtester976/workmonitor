@@ -85,7 +85,7 @@
 //     return configured.replace(/\/$/, '');
 //   }
 
-//   return 'https://codesdot-workmonitor.work-nest.workers.dev';
+//   return 'https://workmonitor.webtester976.workers.dev';
 // };
 
 // // ====================================================
@@ -3903,7 +3903,7 @@
 //     return configured.replace(/\/$/, '');
 //   }
 
-//   return 'https://codesdot-workmonitor.work-nest.workers.dev';
+//   return 'https://workmonitor.webtester976.workers.dev';
 // };
 
 // // ====================================================
@@ -7923,7 +7923,7 @@ const getBackendUrl = (): string => {
     return configured.replace(/\/$/, '');
   }
 
-  return 'https://codesdot-workmonitor.work-nest.workers.dev';
+  return 'https://workmonitor.webtester976.workers.dev';
 };
 
 // ====================================================

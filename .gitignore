@@ -39,3 +39,8 @@ Thumbs.db
 # VS Code local settings
 .vscode/
 data/
+
+create-admin.sql
+local-sync-state.json
+local-sync-state.json.lock
+.wrangler

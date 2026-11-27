@@ -11,14 +11,14 @@ INSERT INTO admins (
   last_login_at
 )
 VALUES (
-  'admin-1792486013947-bb22cae3',
+  'admin-1795772601286-e049a2c4',
   'admin',
-  'admin@codesdot.com',
-  'b207baed85822b0ec08f0f94f6e9f343517e173aba66e17e372cf9f5506baa2c',
-  '44f2533f1918ffee5d9a499def818f04',
+  'admin@gmail.com',
+  'fc975a658f4c7f32978379aaa1b3455bc082a7c1bf72a2c96df27407a0d6fa3d',
+  '2bdd2171920e5f4a595a2c90487e5e3b',
   100000,
   1,
-  '2026-10-20T08:46:54.005Z',
+  '2026-11-27T09:43:21.364Z',
   NULL
 )
 ON CONFLICT(email)

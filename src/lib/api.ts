@@ -13,7 +13,7 @@ const getBackendUrl = (): string => {
 
   // GitHub Pages frontend uses the Cloudflare Worker only for the
   // small set of API calls that are actually required.
-  return 'https://codesdot-workmonitor.work-nest.workers.dev';
+  return 'https://workmonitor.webtester976.workers.dev';
 };
 
 // ======================================================
