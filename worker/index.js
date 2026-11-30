@@ -436,9 +436,10 @@ async function storeScreenshotBundle(env, entries) {
   }
 
   const bundleKey = `bundle:${Date.now()}:${crypto.randomUUID()}`;
-  await env.SCREENSHOTS.put(bundleKey, bundle, {
-    metadata: { bundle: true, count: prepared.length, uploadedAt },
-  });
+await env.SCREENSHOTS.put(bundleKey, bundle, {
+  expirationTtl: 15 * 24 * 60 * 60,
+  metadata: { bundle: true, count: prepared.length, uploadedAt },
+});
 
   try {
     await env.DB.batch(
@@ -484,16 +485,17 @@ async function storeScreenshot(env, employee, file, requestedFileName, requested
   const contentType = file.type || 'image/webp';
 
   await env.SCREENSHOTS.put(storageKey, arrayBuffer, {
-    metadata: {
-      fileName,
-      employeeId: employee.id,
-      employeeName: employee.name,
-      email: employee.email,
-      dateKey,
-      contentType,
-      uploadedAt,
-    },
-  });
+  expirationTtl: 15 * 24 * 60 * 60,
+  metadata: {
+    fileName,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    email: employee.email,
+    dateKey,
+    contentType,
+    uploadedAt,
+  },
+});
 
   try {
     await env.DB.prepare(`
