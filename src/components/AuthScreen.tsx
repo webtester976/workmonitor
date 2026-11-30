@@ -76,6 +76,10 @@ const getBackendUrl =
         );
     }
 
+     // SAFETY: in `npm run dev` never fall back to the LIVE worker.
+    if (import.meta.env.DEV) {
+    return 'http://localhost:3001';
+    }
 
     return 'https://workmonitor.webtester976.workers.dev';
   };

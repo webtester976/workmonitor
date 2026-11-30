@@ -13,6 +13,11 @@ const getBackendUrl = (): string => {
 
   // GitHub Pages frontend uses the Cloudflare Worker only for the
   // small set of API calls that are actually required.
+  // SAFETY: in `npm run dev` never fall back to the LIVE worker.
+  if (import.meta.env.DEV) {
+  return 'http://localhost:3001';
+  }
+  
   return 'https://workmonitor.webtester976.workers.dev';
 };
 

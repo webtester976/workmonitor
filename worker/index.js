@@ -1,4 +1,5 @@
-import { handleForgottenTime } from './forgotten-time.js';
+﻿import { handleForgottenTime } from './forgotten-time.js';
+import { handleBroadcast } from './broadcast.js';
 
 // ====================================================
 // FORGOTTEN TIME: admin-approved seconds (D1: forgotten_time_requests)
@@ -660,6 +661,14 @@ async function handleApi(
 
     if (forgottenResponse) {
       return forgottenResponse;
+    }
+  }
+
+  {
+    const broadcastResponse = await handleBroadcast(request, env, url);
+
+    if (broadcastResponse) {
+      return broadcastResponse;
     }
   }
 
@@ -1867,6 +1876,32 @@ async function handleApi(
 
 
   // ====================================================
+  // LIVE TIMER STATUS (Cloudflare D1)
+  if (method === 'POST' && pathname === '/api/tracker-status') {
+    const body = await parseBody(request);
+    const employeeId = String(body.employeeId || '').trim();
+    const status = String(body.status || '').toLowerCase();
+    if (!employeeId) return json({ success: false, error: 'employeeId is required.' }, 400);
+    if (!['active', 'paused', 'stopped'].includes(status)) return json({ success: false, error: 'Invalid status.' }, 400);
+
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS tracker_status (employee_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at TEXT NOT NULL)").run();
+    const updatedAt = new Date().toISOString();
+    await env.DB.prepare("INSERT INTO tracker_status (employee_id, status, updated_at) VALUES (?, ?, ?) ON CONFLICT(employee_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at").bind(employeeId, status, updatedAt).run();
+    return json({ success: true, employeeId, status, updatedAt });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/tracker-status') {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS tracker_status (employee_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at TEXT NOT NULL)").run();
+    const result = await env.DB.prepare("SELECT employee_id, status, updated_at FROM tracker_status").all();
+    const now = Date.now();
+    const statuses = {};
+    for (const row of (result.results || [])) {
+      let status = row.status;
+      if (status !== 'stopped' && now - new Date(row.updated_at).getTime() > 90000) status = 'stopped';
+      statuses[row.employee_id] = { status, updatedAt: row.updated_at };
+    }
+    return json({ success: true, statuses });
+  }
   // TRACKER START / PAUSE / RESUME / STOP EVENT
   // ====================================================
 
@@ -3188,7 +3223,7 @@ snapshots: (result.results || []).map((row) => {
       return json({
         success: false,
         paused: true,
-        error: 'Screenshot sharing is paused outside 08:30 AM–08:30 PM IST.',
+        error: 'Screenshot sharing is paused outside 08:30 AMâ€“08:30 PM IST.',
       }, 429);
     }
 
@@ -3332,7 +3367,7 @@ snapshots: (result.results || []).map((row) => {
       return json({
         success: false,
         paused: true,
-        error: 'Screenshot sharing is paused outside 08:30 AM–08:30 PM IST.',
+        error: 'Screenshot sharing is paused outside 08:30 AMâ€“08:30 PM IST.',
       }, 429);
     }
 
@@ -3948,3 +3983,5 @@ export default {
     );
   },
 };
+
+

@@ -7,6 +7,7 @@ import React, {
 import { PaginationControls, usePagination } from './ScreenshotPagination';
 import { MyTimeTracking, type ViewMode } from './MyTimeTracking';
 import { AdminForgottenTime } from './ForgottenTime';
+import { AdminBroadcastMessages } from './Broadcast';
 import { getTodayDateKey } from '../lib/utils';
 
 import {
@@ -72,7 +73,8 @@ type AdminTab =
   | 'approvals'
   | 'activity'
   | 'storage'
-  | 'forgotten';
+  | 'forgotten'
+  | 'broadcast';
 
 
 type ActivitySummaryRow = {
@@ -956,6 +958,40 @@ export const AdminDashboard:
         }
       };
 
+     /* ==========================================================================
+       LIVE TIMER STATUS (active / paused / stopped)
+    ========================================================================== */
+
+    const [liveStatuses, setLiveStatuses] = useState<
+      Record<string, { status: 'active' | 'paused' | 'stopped'; updatedAt: string }>
+    >({});
+
+    useEffect(() => {
+      let cancelled = false;
+
+      const loadLiveStatuses = async () => {
+        try {
+          const response = await apiFetch('/api/admin/tracker-status', {
+            method: 'GET',
+            cache: 'no-store',
+          });
+          const data = await response.json();
+          if (!cancelled && response.ok && data?.success) {
+            setLiveStatuses(data.statuses || {});
+          }
+        } catch {
+          // status is best-effort; keep last known values
+        }
+      };
+
+      void loadLiveStatuses();
+      const timer = window.setInterval(loadLiveStatuses, 15 * 1000);
+
+      return () => {
+        cancelled = true;
+        window.clearInterval(timer);
+      };
+    }, []);
 
     /* ==========================================================================
        INITIAL ADMIN LOAD
@@ -2376,6 +2412,8 @@ const loadSelectedActivity = async (
 
             ['forgotten', 'Forgotten Time Requests'],
 
+            ['broadcast', 'Broadcast Messages'],
+
           ].map(
             ([key, label]) => (
 
@@ -2561,8 +2599,28 @@ const loadSelectedActivity = async (
                           font-bold
                           text-slate-900
                           dark:text-white
+                          flex
+                          items-center
+                          gap-2
                         ">
                                 {emp.name}
+                                   {(() => {
+                                  const live = liveStatuses[emp.id]?.status || 'stopped';
+                                  const cfg = {
+                                    active: { dot: 'bg-green-500', text: 'text-green-600', label: 'Active', pulse: true },
+                                    paused: { dot: 'bg-yellow-400', text: 'text-yellow-600', label: 'Pause', pulse: false },
+                                    stopped: { dot: 'bg-red-500', text: 'text-red-600', label: 'Stop', pulse: false },
+                                  }[live];
+                                  return (
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${cfg.text}`}
+                                      title={`Timer: ${cfg.label}`}
+                                    >
+                                      <span className={`inline-block w-2.5 h-2.5 rounded-full ${cfg.dot} ${cfg.pulse ? 'animate-pulse' : ''}`} />
+                                      {cfg.label}
+                                    </span>
+                                  );
+                                })()}
                               </div>
 
                               <div className="
@@ -3890,6 +3948,10 @@ const loadSelectedActivity = async (
         {/* ================================================================
           GLOBAL CAPTURE SETTINGS
       ================================================================= */}
+
+        {activeTab === 'broadcast' && (
+          <AdminBroadcastMessages request={apiFetch} />
+        )}
 
         {activeTab === 'forgotten' && (
           <AdminForgottenTime

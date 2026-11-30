@@ -2301,6 +2301,73 @@ app.post(
 );
 
 // ======================================================
+// LIVE TIMER STATUS (active / paused / stopped)
+// Employee browser posts its timer state; admin reads it.
+// Stored in data/tracker-status.json (local only).
+// ======================================================
+
+const TRACKER_STATUS_DB = path.join(UPLOAD_DIR, 'tracker-status.json');
+const STATUS_STALE_MS = 90 * 1000; // no heartbeat for 90s => treat as stopped
+
+const readTrackerStatus = () => {
+  try {
+    if (!fs.existsSync(TRACKER_STATUS_DB)) return {};
+    return JSON.parse(fs.readFileSync(TRACKER_STATUS_DB, 'utf8') || '{}') || {};
+  } catch {
+    return {};
+  }
+};
+
+const saveTrackerStatus = (data) => {
+  fs.mkdirSync(path.dirname(TRACKER_STATUS_DB), { recursive: true });
+  fs.writeFileSync(TRACKER_STATUS_DB, JSON.stringify(data, null, 2));
+};
+
+app.post('/api/tracker-status', (req, res) => {
+  try {
+    const employeeId = String(req.body?.employeeId || '').trim();
+    const status = String(req.body?.status || '').toLowerCase();
+
+    if (!employeeId) {
+      return res.status(400).json({ success: false, error: 'employeeId is required.' });
+    }
+    if (!['active', 'paused', 'stopped'].includes(status)) {
+      return res.status(400).json({ success: false, error: 'Invalid status.' });
+    }
+
+    const all = readTrackerStatus();
+    all[employeeId] = { status, updatedAt: new Date().toISOString() };
+    saveTrackerStatus(all);
+
+    return res.json({ success: true, employeeId, status });
+  } catch (error) {
+    console.error('Tracker status save error:', error);
+    return res.status(500).json({ success: false, error: 'Could not save status.' });
+  }
+});
+
+app.get('/api/admin/tracker-status', (req, res) => {
+  try {
+    const all = readTrackerStatus();
+    const now = Date.now();
+    const statuses = {};
+
+    for (const [employeeId, row] of Object.entries(all)) {
+      const age = now - new Date(row.updatedAt).getTime();
+      let status = row.status;
+      // Browser closed / network lost while "active" or "paused" -> stopped.
+      if (status !== 'stopped' && age > STATUS_STALE_MS) status = 'stopped';
+      statuses[employeeId] = { status, updatedAt: row.updatedAt };
+    }
+
+    return res.json({ success: true, statuses });
+  } catch (error) {
+    console.error('Tracker status read error:', error);
+    return res.status(500).json({ success: false, error: 'Could not read status.' });
+  }
+});
+
+// ======================================================
 // TRACKER TIME SAVE
 // ======================================================
 
