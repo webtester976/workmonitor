@@ -44,3 +44,10 @@ create-admin.sql
 local-sync-state.json
 local-sync-state.json.lock
 .wrangler
+
+# local backups and runtime state
+*.bak-*
+*.pre-f15
+*.current-backup.tsx
+EmployeeDashboard.current-backup.tsx
+activity-agent-state.json
