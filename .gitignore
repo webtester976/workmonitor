@@ -51,3 +51,11 @@ local-sync-state.json.lock
 *.current-backup.tsx
 EmployeeDashboard.current-backup.tsx
 activity-agent-state.json
+
+backup-*.sql
+
+release/
+*.pre-*
+fix-rebuild.cjs
+patch-*.cjs
+apply-feature17.cjs
