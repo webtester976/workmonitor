@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -9,7 +9,12 @@
     "start": "node server.js",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "activity-agent": "node desktop-agent.cjs"
+    "activity-agent": "npm --prefix desktop-agent start",
+    "desktop:install": "npm --prefix desktop-agent install",
+    "desktop:dev": "npm run desktop:install && electron .",
+    "desktop:build": "npm --prefix desktop-agent install --omit=dev && electron-builder --win nsis",
+    "release": "node scripts/release.cjs",
+    "desktop:release": "npm run desktop:build && node scripts/release.cjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -26,7 +31,8 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "uiohook-napi": "^1.5.4",
-    "vite": "^6.2.3"
+    "vite": "^6.2.3",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
@@ -38,6 +44,52 @@
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.145.0",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
+  },
+  "description": "WorkMonitor Desktop",
+  "author": "WorkMonitor",
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.workmonitor.desktop",
+    "productName": "WorkMonitor",
+    "files": [
+      "electron/**/*",
+      "desktop-agent/**/*",
+      "package.json",
+      "!desktop-agent/node_modules/uiohook-napi/prebuilds/{darwin-*,linux-*}/**",
+      "!desktop-agent/node_modules/uiohook-napi/{libuiohook,src}/**",
+      "!desktop-agent/activity-agent-state.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "WorkMonitor-Setup-${version}.${ext}",
+      "runAfterFinish": true
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/devwebtester/workmonitor-releases/releases/latest/download/"
+      }
+    ],
+    "asarUnpack": [
+      "desktop-agent/**/*"
+    ],
+    "protocols": [
+      {
+        "name": "WorkMonitor",
+        "schemes": [
+          "workmonitor"
+        ]
+      }
+    ]
   }
 }

@@ -1,0 +1,13 @@
+{
+  "name": "workmonitor-activity-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WorkMonitor Windows global input activity and idle popup agent",
+  "main": "desktop-agent.cjs",
+  "scripts": {
+    "start": "node desktop-agent.cjs"
+  },
+  "dependencies": {
+    "uiohook-napi": "^1.5.5"
+  }
+}

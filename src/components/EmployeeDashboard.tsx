@@ -4321,15 +4321,24 @@ import {
 const GLOBAL_AGENT_URL = 'http://127.0.0.1:3210';
 
 const callGlobalActivityAgent = async (
-  action: 'start' | 'pause' | 'resume' | 'stop' | 'snapshot'
+  action: 'start' | 'pause' | 'resume' | 'stop' | 'snapshot' | 'status'
 ): Promise<Partial<ScreenshotActivityCounts> | null> => {
   try {
-    const response = await fetch(`${GLOBAL_AGENT_URL}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-      cache: 'no-store',
-    });
+    // Desktop app (Electron): talk to the local agent through the main process
+    // (no browser CORS). Normal browsers keep using fetch below.
+    const desktopBridge = (window as any).workMonitorDesktop;
+    let response: { ok: boolean; json: () => Promise<any> };
+    if (desktopBridge?.agentRequest) {
+      const result = await desktopBridge.agentRequest(`/${action}`, { settingsUrl: getBackendUrl() });
+      response = { ok: !!result?.ok, json: async () => result?.data };
+    } else {
+      response = await fetch(`${GLOBAL_AGENT_URL}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settingsUrl: getBackendUrl() }),
+        cache: 'no-store',
+      });
+    }
     if (!response.ok) return null;
     const data = await response.json();
     return action === 'snapshot' ? (data?.counts || null) : data;
@@ -4462,21 +4471,15 @@ interface ScreenshotActivityCounts {
   trackedSeconds?: number;
 }
 
-const POINTS_PER_SECOND_FOR_100 = 20;
-
+// Same rule as the Worker, Admin dashboard and reports:
+// activity % = active seconds / tracked seconds.
 const computeActivityPercent = (
   c: Partial<ScreenshotActivityCounts> | null | undefined,
-  seconds: number
+  _seconds?: number
 ) => {
-  const score =
-    (Number(c?.mouseMoves) || 0) * 1 +
-    (Number(c?.mouseClicks) || 0) * 5 +
-    (Number(c?.keyPresses) || 0) * 3;
-  const windowSec = seconds > 0 ? seconds : 10;
-  return Math.min(
-    100,
-    Math.round((score / (windowSec * POINTS_PER_SECOND_FOR_100)) * 100)
-  );
+  const active = Math.max(0, Number(c?.activeSeconds) || 0);
+  const tracked = Math.max(0, Number(c?.trackedSeconds) || 0);
+  return tracked > 0 ? Math.min(100, Math.round((active / tracked) * 100)) : 0;
 };
 
 const getActivityStorageKey = (
@@ -7741,6 +7744,46 @@ export const EmployeeDashboard:
   // ====================================================
   // RESUME
   // ====================================================
+
+  // Feature 17: idle popup. The desktop agent shows the popup; if the employee
+  // answers "Not working" (or it times out) the agent pauses, and we pause the timer too.
+  const lastIdleEventIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isTracking || isPaused) return;
+    // Desktop app only: skip polling in a normal browser.
+    if (!(window as any).workMonitorDesktop?.agentRequest) return;
+    let cancelled = false;
+    let checking = false;
+    const checkIdle = async () => {
+      if (checking || cancelled || pausedRef.current) return;
+      checking = true;
+      try {
+        const status = (await callGlobalActivityAgent('status')) as any;
+        if (cancelled || !status) return;
+        const eventId = Number(status?.idleEvent?.id) || 0;
+        // First poll: remember the current event so an old one never pauses us.
+        if (lastIdleEventIdRef.current === null) {
+          lastIdleEventIdRef.current = eventId;
+          return;
+        }
+        if (!eventId || eventId <= lastIdleEventIdRef.current) return;
+        lastIdleEventIdRef.current = eventId;
+        if (pausedRef.current) return;
+        await pauseTracking();
+        if (!cancelled) setLastStatus('Tracking paused because no activity was detected.');
+      } catch (error) {
+        console.warn('Could not check desktop idle status:', error);
+      } finally {
+        checking = false;
+      }
+    };
+    const intervalId = window.setInterval(() => void checkIdle(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTracking, isPaused]);
 
   const resumeTracking =
     async () => {
