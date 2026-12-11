@@ -90,6 +90,7 @@
           "workmonitor"
         ]
       }
-    ]
+    ],
+    "npmRebuild": false
   }
 }
