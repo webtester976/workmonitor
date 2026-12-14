@@ -59,3 +59,10 @@ release/
 fix-rebuild.cjs
 patch-*.cjs
 apply-feature17.cjs
+
+release-*/
+f17-info*.txt
+make-admin-reset.cjs
+restore-admin-password.cjs
+admin-*.sql
+backup-*.sql
