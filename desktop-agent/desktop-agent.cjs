@@ -239,7 +239,7 @@ const HOST = '127.0.0.1';
 const PORT = 3210;
 const FLUSH_MS = Number(process.env.WM_FLUSH_MS) || 30000;
 const STATE_FILE = process.env.WM_STATE_FILE || path.join(__dirname, 'activity-agent-state.json');
-const ACTIVITY_TIMEOUT_MS = 1000;
+const ACTIVITY_TIMEOUT_MS = 10000; // Feature 17f: active if any input in the last 10 seconds
 const POPUP_SCRIPT = path.join(__dirname, 'idle-popup.cjs');
 const SETTINGS_POLL_MS = 15000;
 

@@ -6,6 +6,9 @@ const {
   session,
   ipcMain,
   screen,
+  Tray,
+  Menu,
+  nativeImage,
 } = require('electron');
 const path = require('path');
 const http = require('http');
@@ -212,10 +215,10 @@ ipcMain.handle('workmonitor:update-install', () => {
 // ---------------------------------------------------------------------------
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 420,
-    height: 700,
-    minWidth: 360,
-    minHeight: 560,
+    width: 380,
+    height: 640,
+    minWidth: 340,
+    minHeight: 520,
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#ffffff',
@@ -305,6 +308,13 @@ function createWindow() {
   });
 
   loadMainPage();
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -410,6 +420,31 @@ process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error);
 });
 
+// Feature 17b: tray. Closing the window hides it; agent and timer keep running.
+let tray = null;
+let isQuitting = false;
+
+async function createTray() {
+  try {
+    let icon = nativeImage.createEmpty();
+    try { icon = await app.getFileIcon(process.execPath, { size: 'small' }); } catch {}
+    tray = new Tray(icon);
+    tray.setToolTip('WorkMonitor');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Show WorkMonitor', click: () => focusMainWindow() },
+      { label: 'Open full dashboard', click: () => shell.openExternal(LIVE_URL) },
+      { type: 'separator' },
+      { label: 'Quit WorkMonitor', click: () => { isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', () => focusMainWindow());
+  } catch (e) {
+    console.warn('[TRAY] could not create tray:', e && e.message);
+    tray = null;
+  }
+}
+
+app.on('before-quit', () => { isQuitting = true; });
+
 app.whenReady().then(() => {
   registerProtocol();
   startActivityAgent();
@@ -455,6 +490,7 @@ app.whenReady().then(() => {
   );
 
   createWindow();
+  void createTray();
   setupAutoUpdater();
 
   // App was closed and started by the link: window opens normally.

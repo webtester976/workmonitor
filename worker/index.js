@@ -14855,6 +14855,24 @@ async function handleApi(
   // Additive only: new tables, new endpoints. Existing timer/screenshot code untouched.
   // ====================================================
 
+  // Feature 17e: current/latest task for an employee (read-only).
+  {
+    const currentTaskMatch = pathname.match(/^\/api\/task\/current\/([^/]+)$/);
+    if (method === 'GET' && currentTaskMatch) {
+      const employeeId = decodeURIComponent(currentTaskMatch[1]);
+      await ensureTaskTables(env);
+      const row = await env.DB.prepare(
+        'SELECT task_name, started_at, ended_at FROM task_intervals WHERE employee_id = ? ORDER BY started_at DESC LIMIT 1'
+      ).bind(employeeId).first();
+      return json({
+        success: true,
+        taskName: row ? row.task_name : null,
+        startedAt: row ? row.started_at : null,
+        active: !!(row && !row.ended_at),
+      });
+    }
+  }
+
   if (method === 'POST' && pathname === '/api/task/sync') {
     const body = await parseBody(request);
     const employeeId = String(body.employeeId || '').trim();
@@ -15770,6 +15788,37 @@ snapshots: (result.results || []).map((row) => {
           screenshotCount: 0,
         });
       }
+    }
+
+    // Daily activity totals for the report (read-only; from activity_snapshots).
+    try {
+      const activityTotals = await env.DB
+        .prepare(`
+          SELECT
+            date_key,
+            SUM(active_seconds) AS active_seconds,
+            SUM(tracked_seconds) AS tracked_seconds,
+            SUM(mouse_moves) AS mouse_moves,
+            SUM(mouse_clicks) AS mouse_clicks,
+            SUM(key_presses) AS key_presses
+          FROM activity_snapshots
+          WHERE employee_id = ?
+          GROUP BY date_key
+        `)
+        .bind(employeeId)
+        .all();
+
+      for (const row of activityTotals.results || []) {
+        const rec = byDate.get(row.date_key);
+        if (!rec) continue;
+        rec.activeSeconds = Number(row.active_seconds || 0);
+        rec.trackedSeconds = Number(row.tracked_seconds || 0);
+        rec.mouseMoves = Number(row.mouse_moves || 0);
+        rec.mouseClicks = Number(row.mouse_clicks || 0);
+        rec.keyPresses = Number(row.key_presses || 0);
+      }
+    } catch (error) {
+      console.error('activity totals failed', error);
     }
 
     for (const record of byDate.values()) {

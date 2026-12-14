@@ -4920,6 +4920,15 @@ export const EmployeeDashboard:
     const id = window.setInterval(() => {
       if (!trackingRef.current || pausedRef.current) return;
       browserTrackedSecondsRef.current += 1;
+      // Feature 17i: active second = browser input seen within the last 10s.
+      {
+        const c: any = activityCountsRef.current;
+        const sum = (c.mouseMoves || 0) + (c.mouseClicks || 0) + (c.keyPresses || 0);
+        const w: any = window as any;
+        if (sum > (w.__wmPrevInputSum || 0)) w.__wmLastBrowserInput = Date.now();
+        w.__wmPrevInputSum = sum;
+        if (Date.now() - (w.__wmLastBrowserInput || 0) <= 10000) browserActiveSecondsRef.current += 1;
+      }
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -5514,6 +5523,9 @@ export const EmployeeDashboard:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasOtherDevice]);
 
+  // Feature 17e: when this device last saved a task (ms).
+  const localTaskSavedAtRef = React.useRef<number>(0);
+
   // Feature 13: Save Task button
   const saveTask = async () => {
     const name = taskName.replace(/\s+/g, ' ').trim();
@@ -5535,6 +5547,7 @@ export const EmployeeDashboard:
     }
 
     setIsSavingTask(true);
+    localTaskSavedAtRef.current = Date.now();
     savedTaskRef.current = name;
     setSavedTask(name);
     setTaskName(name);
@@ -5576,6 +5589,52 @@ export const EmployeeDashboard:
 
     setIsSavingTask(false);
   };
+
+  // Feature 17e: follow the task chosen on another device (Chrome / desktop app).
+  React.useEffect(() => {
+    let cancelled = false;
+    const pullTask = async () => {
+      try {
+        const res = await fetch(
+          backendUrl + '/api/task/current/' + encodeURIComponent(currentUser.id),
+          { cache: 'no-store', headers: backendHeaders }
+        );
+        const data = await res.json().catch(() => null);
+        if (cancelled || !res.ok || !data?.success || !data.taskName) return;
+        const startedMs = Date.parse(data.startedAt || '') || 0;
+        // A task saved here later than the server one always wins.
+        if (startedMs <= localTaskSavedAtRef.current) return;
+        if (data.taskName === savedTaskRef.current) return;
+        const prevSaved = savedTaskRef.current;
+        localTaskSavedAtRef.current = startedMs;
+        savedTaskRef.current = data.taskName;
+        setSavedTask(data.taskName);
+        // Do not overwrite text the employee is typing right now.
+        setTaskName((prev: string) =>
+          !String(prev || '').trim() || prev === prevSaved ? data.taskName : prev
+        );
+        try { localStorage.setItem(savedTaskStorageKey, data.taskName); } catch {}
+      } catch {
+        // best-effort, never break the timer
+      }
+    };
+    void pullTask();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void pullTask();
+    }, 15000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pullTask();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser.id, backendUrl]);
 
   // Heartbeat: while a session exists, repeat the current status every 30s
   // so admin can tell "still running" from "browser closed".
@@ -6401,6 +6460,8 @@ export const EmployeeDashboard:
         lastMousePositionRef.current = { x: 0, y: 0, initialized: false };
                 const browserTrackedSeconds = browserTrackedSecondsRef.current;
         browserTrackedSecondsRef.current = 0;
+        const browserActiveSeconds = Math.min(browserActiveSecondsRef.current, browserTrackedSeconds);
+        browserActiveSecondsRef.current = 0;
 
         // Global Windows input from the optional agent. If the agent is not
         // running, fall back to the counts captured in the browser.
@@ -6413,7 +6474,7 @@ export const EmployeeDashboard:
           mouseMoves: pick(globalCounts?.mouseMoves, browserCounts.mouseMoves),
           mouseClicks: pick(globalCounts?.mouseClicks, browserCounts.mouseClicks),
           keyPresses: pick(globalCounts?.keyPresses, browserCounts.keyPresses),
-          activeSeconds: pick(globalCounts?.activeSeconds, 0),
+          activeSeconds: pick(globalCounts?.activeSeconds, browserActiveSeconds),
           trackedSeconds: pick(globalCounts?.trackedSeconds, browserTrackedSeconds),
         };
         activityCounts.activityPercent = computeActivityPercent(
@@ -7281,6 +7342,10 @@ export const EmployeeDashboard:
                   mouseMoves: Math.max(0, Number(snapshot.mouseMoves) || 0),
                   mouseClicks: Math.max(0, Number(snapshot.mouseClicks) || 0),
                   keyPresses: Math.max(0, Number(snapshot.keyPresses) || 0),
+                  // Feature 17k: server values (same as Admin)
+                  activeSeconds: Math.max(0, Number(snapshot.activeSeconds) || 0),
+                  trackedSeconds: Math.max(0, Number(snapshot.trackedSeconds) || 0),
+                  activityPercent: Math.min(100, Math.max(0, Number(snapshot.activityPercent) || 0)),
                 });
               }
             }
@@ -7292,9 +7357,9 @@ export const EmployeeDashboard:
 
                 const mergedCounts: ScreenshotActivityCounts = {
                   ...serverCounts,
-                  activityPercent: localCounts?.activityPercent ?? 0,
-                  activeSeconds: localCounts?.activeSeconds ?? 0,
-                  trackedSeconds: localCounts?.trackedSeconds ?? 0,
+                  activityPercent: serverCounts.activityPercent ?? localCounts?.activityPercent ?? 0,
+                  activeSeconds: serverCounts.activeSeconds ?? localCounts?.activeSeconds ?? 0,
+                  trackedSeconds: serverCounts.trackedSeconds ?? localCounts?.trackedSeconds ?? 0,
                 };
 
                 screenshot.activityCounts = mergedCounts;
@@ -8122,6 +8187,312 @@ export const EmployeeDashboard:
   // RENDER
   // ====================================================
 
+
+  // Feature 17c: Open in Desktop App (web only).
+  const DESKTOP_DOWNLOAD_URL = "https://github.com/webtester976/workmonitor-releases/releases/latest";
+  const [desktopOpenHelp, setDesktopOpenHelp] = useState(false);
+  // Feature 17d: remember (per browser) that the desktop app opened once on this PC.
+  const [desktopInstalled, setDesktopInstalled] = useState<boolean>(() => {
+    try { return localStorage.getItem('wm_desktop_installed') === '1'; } catch { return false; }
+  });
+  const markDesktopInstalled = () => {
+    try { localStorage.setItem('wm_desktop_installed', '1'); } catch {}
+    setDesktopInstalled(true);
+  };
+  const openDesktopApp = () => {
+    let opened = false;
+    // When the app opens, this browser window loses focus.
+    const onBlur = () => {
+      opened = true;
+      window.removeEventListener('blur', onBlur);
+      markDesktopInstalled();
+      setDesktopOpenHelp(false);
+    };
+    window.addEventListener('blur', onBlur);
+    window.location.href = 'workmonitor://open';
+    // Nothing opened after 3 seconds: show the install help.
+    window.setTimeout(() => { if (!opened) setDesktopOpenHelp(true); }, 3000);
+    window.setTimeout(() => window.removeEventListener('blur', onBlur), 60000);
+  };
+
+  // Feature 17g: in-app update button (desktop app only).
+  const [wmUpdate, setWmUpdate] = useState<any>(null);
+  const wmInstallAfterDownloadRef = React.useRef(false);
+  React.useEffect(() => {
+    const bridge = (window as any).workMonitorDesktop;
+    if (!bridge?.onUpdateStatus) return;
+    const apply = (s: any) => {
+      setWmUpdate(s);
+      if (s?.state === 'downloaded' && wmInstallAfterDownloadRef.current) {
+        wmInstallAfterDownloadRef.current = false;
+        void bridge.installUpdate();
+      }
+    };
+    try { void Promise.resolve(bridge.getUpdateStatus?.()).then(apply).catch(() => {}); } catch {}
+    const off = bridge.onUpdateStatus(apply);
+    return () => { try { off && off(); } catch {} };
+  }, []);
+  const wmUpdateNow = () => {
+    const bridge = (window as any).workMonitorDesktop;
+    if (!bridge) return;
+    if (wmUpdate?.state === 'downloaded') {
+      void bridge.installUpdate();
+      return;
+    }
+    wmInstallAfterDownloadRef.current = true;
+    void bridge.downloadUpdate();
+  };
+  // Feature 17h: check for updates automatically (15s after open, then every 30 min).
+  React.useEffect(() => {
+    const bridge = (window as any).workMonitorDesktop;
+    if (!bridge?.checkForUpdates) return;
+    const run = async () => {
+      try {
+        const s = await Promise.resolve(bridge.getUpdateStatus?.());
+        const st = s && s.state;
+        if (st === 'downloading' || st === 'downloaded' || st === 'available') return;
+        await bridge.checkForUpdates();
+      } catch {}
+    };
+    const first = setTimeout(run, 15000);
+    const timer = setInterval(run, 30 * 60 * 1000);
+    return () => { clearTimeout(first); clearInterval(timer); };
+  }, []);
+
+  const wmCheckUpdates = () => {
+    const bridge = (window as any).workMonitorDesktop;
+    void bridge?.checkForUpdates?.();
+  };
+
+  // Desktop app: compact tracker (Hubstaff style). Chrome keeps the full dashboard.
+  const isDesktopCompact =
+    typeof window !== 'undefined' &&
+    !!(window as any).workMonitorDesktop?.isDesktopApp;
+
+  if (isDesktopCompact) {
+    const wmClock = (value: number) => {
+      const n = Math.max(0, Math.floor(Number(value) || 0));
+      const h = Math.floor(n / 3600);
+      const m = Math.floor((n % 3600) / 60);
+      const s = n % 60;
+      return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+    };
+    const wmState = !isTracking ? 'Not tracking' : isPaused ? 'Paused' : 'Tracking';
+    const wmPill = !isTracking
+      ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-300'
+      : isPaused
+        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300';
+    const wmMain: any = !isTracking ? startTracking : isPaused ? resumeTracking : pauseTracking;
+
+    return (
+      <div className="w-full max-w-md mx-auto p-3 space-y-3">
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-9 h-9 shrink-0 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold">
+              {(currentUser.name || '?').charAt(0).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold truncate">{currentUser.name}</div>
+              <div className="text-[11px] text-slate-500">WorkMonitor</div>
+            </div>
+          </div>
+          <span className={'px-2.5 py-1 rounded-full text-[11px] font-semibold ' + wmPill}>
+            {wmState}
+          </span>
+        </div>
+
+        {(wmUpdate?.state === 'available' || wmUpdate?.state === 'downloading' || wmUpdate?.state === 'downloaded') && (
+          <div className="rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs space-y-2">
+            <div className="font-semibold text-emerald-800 dark:text-emerald-300">
+              {wmUpdate.state === 'downloading'
+                ? 'Downloading update... ' + (wmUpdate.percent || 0) + '%'
+                : wmUpdate.state === 'downloaded'
+                  ? 'Update is ready.'
+                  : 'New version ' + (wmUpdate.newVersion || '') + ' is available.'}
+            </div>
+            {isTracking && wmUpdate.state !== 'downloading' && (
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                The app restarts to update. Your timer stops, so press play again after it opens.
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={wmUpdateNow}
+              disabled={wmUpdate.state === 'downloading'}
+              className="cursor-pointer px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold"
+            >
+              {wmUpdate.state === 'downloaded' ? 'Restart and update' : wmUpdate.state === 'downloading' ? 'Please wait...' : 'Update now'}
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between text-[10px] text-slate-400">
+          <span>
+            {wmUpdate?.version ? 'Version ' + wmUpdate.version : ''}
+            {wmUpdate?.state === 'checking' ? ' - checking for updates...' : ''}
+            {wmUpdate?.state === 'none' ? ' - up to date' : ''}
+            {wmUpdate?.state === 'error' ? ' - update check failed' : ''}
+          </span>
+          <button type="button" onClick={wmUpdate?.state === 'available' || wmUpdate?.state === 'downloaded' ? wmUpdateNow : wmCheckUpdates} className="cursor-pointer underline hover:text-indigo-600">
+            Check for updates
+          </button>
+        </div>
+
+        {(otherDevice || switchMessage) && !isTracking && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs space-y-2">
+            {otherDevice && (
+              <div className="font-semibold text-amber-800 dark:text-amber-300">
+                Your timer is {otherDeviceLabel} on another device.
+              </div>
+            )}
+            {switchMessage && <div>{switchMessage.text}</div>}
+            {otherDevice && (
+              <button
+                type="button"
+                onClick={() => void switchToThisDevice()}
+                disabled={switchBusy}
+                className="cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold"
+              >
+                {switchBusy ? 'Switching...' : 'Switch to this device'}
+              </button>
+            )}
+          </div>
+        )}
+
+        <EmployeeBroadcastPopup employeeId={currentUser.id} request={stableRequest} />
+
+        <ScheduleAlertsManager
+          employeeId={currentUser.id}
+          showSettings={false}
+          isTracking={isTracking}
+          isPaused={isPaused}
+          sessionSeconds={sessionSeconds}
+          dayTotalSeconds={dayTotalSeconds}
+          onStart={startTracking}
+          onPause={pauseTracking}
+          onResume={resumeTracking}
+          onStop={stopTracking}
+        />
+
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 text-center space-y-3 shadow-sm">
+          <div className="text-[11px] uppercase tracking-widest text-slate-400 font-semibold">Today</div>
+          <div className="text-4xl font-black font-mono tracking-wider">{wmClock(dayTotalSeconds)}</div>
+          {savedTask && (
+            <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 rounded-full px-3 py-1 truncate">
+              {savedTask}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={wmMain}
+            className="cursor-pointer mx-auto w-16 h-16 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center shadow-lg"
+          >
+            {isTracking && !isPaused ? <Pause className="w-7 h-7" /> : <Play className="w-7 h-7 ml-1" />}
+          </button>
+          <div className="text-xs text-slate-500">
+            {!isTracking ? 'Press play to start tracking' : isPaused ? 'Paused - press play to resume' : 'Tracking...'}
+          </div>
+          {isTracking && (
+            <button
+              type="button"
+              onClick={stopTracking}
+              className="cursor-pointer inline-flex items-center gap-1 text-xs font-bold text-rose-600 hover:text-rose-500"
+            >
+              <Square className="w-3 h-3" /> Stop
+            </button>
+          )}
+          <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-3 text-left">
+            <div>
+              <div className="text-[10px] uppercase text-slate-400 font-semibold">Session</div>
+              <div className="text-sm font-bold font-mono">{wmClock(sessionSeconds)}</div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10px] uppercase text-slate-400 font-semibold">Total today</div>
+              <div className="text-sm font-bold">{formatSecondsToHoursMinutes(dayTotalSeconds)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold">Task</span>
+            <span className="text-[10px] text-slate-500 inline-flex items-center gap-1 truncate">
+              <Camera className="w-3 h-3 shrink-0" /> {policyText}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={taskName}
+              maxLength={120}
+              placeholder="Search or add a task"
+              onChange={(event) => setTaskName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void saveTask();
+                }
+              }}
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            />
+            <button
+              type="button"
+              onClick={() => void saveTask()}
+              disabled={isSavingTask}
+              className="cursor-pointer px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold"
+            >
+              {isSavingTask ? '...' : 'Save'}
+            </button>
+          </div>
+          {taskMessage && (
+            <div className={'text-[11px] ' + (taskMessage.type === 'error' ? 'text-red-600' : 'text-slate-500')}>
+              {taskMessage.text}
+            </div>
+          )}
+          {isTracking && !isPaused && nextCaptureInSec !== null && (
+            <div className="text-[11px] text-slate-500">Next screenshot in about {nextCaptureInSec}s</div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between text-xs">
+          <button
+            type="button"
+            onClick={() => window.open(window.location.origin, '_blank')}
+            className="cursor-pointer text-indigo-600 font-semibold hover:underline"
+          >
+            Open full dashboard
+          </button>
+          {onLogout && (
+            <button type="button" onClick={handleLogout} className="cursor-pointer text-slate-500 hover:text-rose-600 font-semibold">
+              Logout
+            </button>
+          )}
+        </div>
+
+        {/* Kept mounted off-screen so screenshot capture and status logic keep working. */}
+        <div
+          aria-hidden="true"
+          style={{ position: 'fixed', left: -10000, top: 0, width: 800, height: 600, overflow: 'hidden', opacity: 0, pointerEvents: 'none' }}
+        >
+          {summaryCards}
+          {statusPanel}
+        </div>
+
+        {/* Feature 17j: hidden video used by screenshot capture (same as the full dashboard). */}
+        <video
+          ref={screenVideoRef}
+          autoPlay
+          muted
+          playsInline
+          style={{ position: 'fixed', top: -9999, left: -9999, width: 320, height: 180, opacity: 0.001, pointerEvents: 'none' }}
+        />
+
+      </div>
+    );
+  }
+
   return (
     <div className="w-full max-w-7xl mx-auto space-y-6">
 
@@ -8151,16 +8522,92 @@ export const EmployeeDashboard:
 
         </div>
 
-        {onLogout && (
-          <button
-            type="button"
-            onClick={
-              handleLogout
-            }
-            className="cursor-pointer px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+        <div className="flex items-center gap-2">
+          {desktopInstalled ? (
+            <button
+              type="button"
+              onClick={openDesktopApp}
+              className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+            >
+              <Monitor className="w-4 h-4" />
+              Open in Desktop App
+            </button>
+          ) : (
+            <>
+              <a
+                href={DESKTOP_DOWNLOAD_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+              >
+                <Monitor className="w-4 h-4" />
+                Install Desktop App
+              </a>
+              <button
+                type="button"
+                onClick={openDesktopApp}
+                className="cursor-pointer px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+              >
+                Already installed? Open
+              </button>
+            </>
+          )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={
+                handleLogout
+              }
+              className="cursor-pointer px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+            >
+              Logout
+            </button>
+          )}
+          </div>
+
+        {desktopOpenHelp && (
+          <div
+            className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+            onClick={() => setDesktopOpenHelp(false)}
           >
-            Logout
-          </button>
+            <div
+              className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 p-6 space-y-4 shadow-xl text-sm"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="text-lg font-bold">Opening the WorkMonitor app</div>
+              <p>
+                If your browser asks to open WorkMonitor, click <b>Open</b>. In the app, press play.
+                If your timer is running here, the app will offer <b>Switch to this device</b> and
+                your time continues there.
+              </p>
+              <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-4 space-y-2">
+                <div className="font-semibold">App did not open? Install it first:</div>
+                <ol className="list-decimal pl-5 space-y-1 text-xs">
+                  <li>Download the installer and unzip it.</li>
+                  <li>Run WorkMonitor-Setup. If Windows warns, click More info, then Run anyway.</li>
+                  <li>Log in to the app once.</li>
+                  <li>Come back here and click Open in Desktop App again.</li>
+                </ol>
+                <a
+                  href={DESKTOP_DOWNLOAD_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                >
+                  Download desktop app (Windows)
+                </a>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDesktopOpenHelp(false)}
+                  className="cursor-pointer px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
       </div>
@@ -8389,6 +8836,35 @@ export const EmployeeDashboard:
 
                     </div>
 
+                  </div>
+
+                  {/* Feature 17d: desktop app hint */}
+                  <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {desktopInstalled
+                        ? 'Track from the desktop app so your mouse and keyboard activity is counted.'
+                        : 'Install the desktop app so your mouse and keyboard activity is counted.'}
+                    </span>
+                    {desktopInstalled ? (
+                      <button
+                        type="button"
+                        onClick={openDesktopApp}
+                        className="cursor-pointer shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
+                      >
+                        <Monitor className="w-4 h-4" />
+                        Open in Desktop App
+                      </button>
+                    ) : (
+                      <a
+                        href={DESKTOP_DOWNLOAD_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
+                      >
+                        <Monitor className="w-4 h-4" />
+                        Install Desktop App
+                      </a>
+                    )}
                   </div>
 
                   {/* BUTTONS */}

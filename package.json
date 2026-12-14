@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -76,8 +76,9 @@
     },
     "publish": [
       {
-        "provider": "generic",
-        "url": "https://github.com/devwebtester/workmonitor-releases/releases/latest/download/"
+        "provider": "github",
+        "owner": "webtester976",
+        "repo": "workmonitor-releases"
       }
     ],
     "asarUnpack": [

@@ -560,6 +560,11 @@ else if (
      UI
   ========================================================================== */
 
+  // Desktop app: employees see only the compact tracker, no page header.
+  const isDesktopEmployee =
+    !!(window as any).workMonitorDesktop?.isDesktopApp &&
+    currentUser?.role === 'employee';
+
   return (
     <div className="
       min-h-screen
@@ -575,7 +580,7 @@ else if (
           HEADER
       ================================================================= */}
 
-      <header className="
+      <header style={isDesktopEmployee ? { display: 'none' } : undefined} className="
         bg-white
         dark:bg-slate-900
         border-b
@@ -788,7 +793,7 @@ else if (
           MAIN
       ================================================================= */}
 
-      <main className="
+      <main style={isDesktopEmployee ? { padding: 0 } : undefined} className="
         flex-1
         p-4
         sm:p-6
